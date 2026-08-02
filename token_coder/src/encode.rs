@@ -142,9 +142,9 @@ impl TokenEncoder {
                 .get(arena.get_word_splice(next.start))
                 .unwrap();
 
-            let rank = self.merges.get(&(splice1, splice2)).unwrap();
-
-            order_heap.push(Reverse((rank.clone(), (token, next))));
+            if let Some(rank) = self.merges.get(&(splice1, splice2)) {
+                order_heap.push(Reverse((*rank, (token, next))));
+            }
         }
 
         let is_valid = |pairs: (Token, Token), arena: &WordArena| -> bool {
@@ -199,10 +199,12 @@ impl TokenEncoder {
     fn merge_token(&mut self, bytes: &[u8]) -> Vec<u32> {
         if let Some(cached_result) = self.cache_db.get(bytes) {
             return cached_result.clone();
-        }
-
+        } 
+        
         if bytes.len() < 100 {
-            return self.naive_merge(WordArena::new(bytes, 0));
+            let result = self.naive_merge(WordArena::new(bytes, 0));
+            self.cache_db.insert(bytes.to_vec(), result.clone());
+            return result;  
         } else {
             return self.optimized_merge(WordArena::new(bytes, 0));
         }
@@ -229,8 +231,8 @@ mod tests {
 
     #[test]
     fn test_encode_decode_naive_merge() {
-        let mut encoder = TokenEncoder::new("../my_tokenizer.json").unwrap();
-        let decoder = TokenDecoder::new("../my_tokenizer.json").unwrap();
+        let mut encoder = TokenEncoder::new("test_tokenizer.json").unwrap();
+        let decoder = TokenDecoder::new("test_tokenizer.json").unwrap();
 
         let original = "hello world";
         let encoded = encoder.encode(original);
@@ -241,8 +243,8 @@ mod tests {
 
     #[test]
     fn test_encode_decode_optimized_merge() {
-        let mut encoder = TokenEncoder::new("../my_tokenizer.json").unwrap();
-        let decoder = TokenDecoder::new("../my_tokenizer.json").unwrap();
+        let mut encoder = TokenEncoder::new("test_tokenizer.json").unwrap();
+        let decoder = TokenDecoder::new("test_tokenizer.json").unwrap();
 
         let original = "ab".repeat(120);
         let encoded = encoder.encode(&original);
@@ -253,8 +255,8 @@ mod tests {
 
     #[test]
     fn test_encode_decode_mixed() {
-        let mut encoder = TokenEncoder::new("../my_tokenizer.json").unwrap();
-        let decoder = TokenDecoder::new("../my_tokenizer.json").unwrap();
+        let mut encoder = TokenEncoder::new("test_tokenizer.json").unwrap();
+        let decoder = TokenDecoder::new("test_tokenizer.json").unwrap();
 
         let original = format!(
             "short message followed by a very long word: {}",

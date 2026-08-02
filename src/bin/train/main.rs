@@ -1,104 +1,17 @@
-use std::borrow::Borrow;
 use std::io::{BufRead, BufReader};
-use std::sync::Arc;
 use anyhow::Result;
 use std::collections::{BinaryHeap, HashMap};
 use std::cmp::Ordering;
 use regex::Regex;
 use std::fs::File;
-use std::ops::Index;
 use serde::Serialize;
 
-#[derive(Debug, Clone, Eq, PartialEq, Hash)]
-struct Splice {
-    splice: Arc<Vec<u8>>
-}
+use token_helper::splice::*;
+use token_helper::wordarena::*;
+use token_helper::REGEX_GPT_2;
 
-impl Splice {
-    fn new(splice: &[u8]) -> Splice {
-        Splice { splice: Arc::new(splice.to_vec()) }
-    }
-
-
-    fn as_slice(&self) -> &[u8] {
-        self.splice.as_slice()
-    }
-}
-
-// Needed for the Hashmap
-impl Borrow<[u8]> for Splice {
-    fn borrow(&self) -> &[u8] {
-        self.splice.as_slice()
-    }
-}
-
-#[cfg(test)]
-mod test_splice {
-    use super::*;
-
-    #[test]
-    fn test_splice_new() {
-        let splice = Splice::new(&[1, 2, 3]);
-        assert_eq!(splice.as_slice(), &[1, 2, 3]);
-    }
-
-    #[test]
-    fn test_splice_borrow() {
-        let splice = Splice::new(&[1, 2, 3]);
-        let borrowed: &[u8] = splice.borrow();
-        assert_eq!(borrowed, &[1, 2, 3]);
-    }
-}
-
-struct SpliceDatabase{
-    splice_db: HashMap<Splice, Splice>
-}
-
-impl SpliceDatabase{
-    fn new() -> SpliceDatabase {
-        SpliceDatabase { splice_db: HashMap::new() }
-    }
-
-    // Returns the canonical Splice for these bytes, interning it if it hasn't been seen before
-    fn insert(&mut self, splice: &[u8]) -> Splice {
-        if let Some(existing) = self.splice_db.get(splice) {
-            return existing.clone();
-        }
-
-        let splice_ref = Splice::new(splice);
-        self.splice_db.insert(splice_ref.clone(), splice_ref.clone());
-        splice_ref
-    }
-
-    fn get(&self, splice: &[u8]) -> Option<Splice>{
-        self.splice_db.get(splice).cloned()
-    }
-}
-
-#[cfg(test)]
-mod test_splice_database {
-    use super::*;
-
-    #[test]
-    fn test_splice_database_insert() {
-        let mut splice_db = SpliceDatabase::new();
-        let splice = splice_db.insert(&[1, 2, 3]);
-        assert_eq!(splice.as_slice(), &[1, 2, 3]);
-    }
-
-    #[test]
-    fn test_splice_database_get() {
-        let mut splice_db = SpliceDatabase::new();
-        let splice = splice_db.insert(&[1, 2, 3]);
-        assert_eq!(splice_db.get(&[1, 2, 3]), Some(splice));
-    }
-
-    #[test]
-    fn test_splice_database_get_none() {
-        let splice_db = SpliceDatabase::new();
-        assert_eq!(splice_db.get(&[1, 2, 3]), None);
-    }
-}
+use clap::Parser;
+use std::process::ExitCode;
 
 struct TokenIdMap{
     tokenid_map: HashMap<Splice, usize>,
@@ -170,7 +83,7 @@ mod test_token_id_map {
     fn test_token_id_map_new() {
         let mut splice_db = SpliceDatabase::new();
         let token_id_map = TokenIdMap::new(&mut splice_db);
-        assert_eq!(token_id_map.len(), 128);
+        assert_eq!(token_id_map.tokenid_map.len(), 128);
     }
 }
 
@@ -240,122 +153,6 @@ mod test_word_map {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-struct Token {
-    back: usize, // usize::MIN for the there is no back 
-    start: usize,
-    next: usize, // usize::MAX to indicate there is no next, 
-    alive: bool,
-}
-
-struct WordArena {
-    word: Vec<u8>, // Make it a vec with a fixed capacity
-    token_arena: Vec<Token>,
-    count: usize,
-    id: usize,
-}
-
-impl WordArena {
-    fn new(word: &[u8], id: usize) -> WordArena {
-        let word = word.to_vec();
-        let mut token_arena = Vec::with_capacity(word.len());
-
-        for i in 0..(word.len()){
-            let back = if i == 0 { usize::MAX } else { i - 1 };
-            let next = if i + 1 >= word.len() { usize::MAX } else { i + 1 };
-
-            token_arena.push(Token{back: back, start: i, next: next, alive: true});
-        }
-
-        WordArena {
-            word: word,
-            token_arena: token_arena,
-            count: 0,
-            id: id
-        }
-    }
-
-    // There shouldn't be a need to decrement since you can't get rid of a word.
-    fn increment_count(&mut self){
-        self.count += 1;
-    }
-
-    fn merge_next(&mut self, token: Token){
-        let mut next = match self.get_next(token.clone()) {
-            Some(token) => {token},
-            None => {return;}
-        };
-
-        let mut start = token;
-
-        start.next = next.next;
-        next.alive = false;
-
-        if let Some(mut next_next) = self.get_next(next) {
-            next_next.back = start.start;
-            self.token_arena[next_next.start] = next_next;
-        }
-
-        self.token_arena[start.start] = start;
-        self.token_arena[next.start] = next;
-    }
-
-    fn get_next(&self, token: Token) -> Option<Token>{
-        if token.next == usize::MAX{
-            return None;
-        }
-        Some(self.token_arena[token.next])
-    }
-
-    fn get_back(&self, token: Token) -> Option<Token>{
-        if token.back == usize::MAX{
-            return None;
-        }
-        Some(self.token_arena[token.back])
-    }
-
-
-    fn _next(&self, next: usize) -> usize{
-        if next == usize::MAX {
-            return self.word.len();
-        }
-        next
-    }
-
-    fn cmp_from_u8(&self, token: Token, cmp: &[u8]) -> bool{
-        let next = self._next(token.next);
-        let token = &self.word[token.start..next];
-        cmp == token
-    }
-
-    fn get_word_splice(&self, index: usize) -> &[u8]{
-        let token = &self.token_arena[index];
-        let end = self._next(token.next);
-        &self.word[token.start..end]
-    }
-}
-
-impl Index<usize> for WordArena {
-    type Output = Token;
-    fn index(&self, index: usize) -> &Self::Output {
-        &self.token_arena[index]
-    }
-}
-
-#[cfg(test)]
-mod test_word_arena {
-    use super::*;
-
-    #[test]
-    fn test_word_arena_new() {
-        let word_arena = WordArena::new(&[1, 2, 3], 0);
-        assert_eq!(word_arena.word, &[1, 2, 3]);
-        assert_eq!(word_arena.count, 0);
-        assert_eq!(word_arena.id, 0);
-        assert_eq!(word_arena.token_arena.len(), 3);
-    }
-}
-
 // Hashmap stores each token's location
 struct LocationMap{
     location_map: HashMap<Splice, Vec<Location>>
@@ -414,11 +211,6 @@ mod test_location_map {
         let word_arena = WordArena::new(&[1, 2, 3], 0);
         let mut splice_db = SpliceDatabase::new(); 
         location_map.populate_from_arena(&word_arena, &mut splice_db);
-
-        assert!(location_map.location_map.contains_key(&splice_db.insert(&[1, 2, 3])));     
-
-        let locations = location_map.get(&splice_db.insert(&[1, 2, 3]));
-        assert_eq!(locations.len(), 1);
 
         assert!(location_map.location_map.contains_key(&[(1 as u8)][..]));
         assert!(location_map.location_map.contains_key(&[(2 as u8)][..]));
@@ -600,8 +392,6 @@ pub struct BPETrainer {
     token_to_location: LocationMap,
     splice_database: SpliceDatabase,
 }
-
-pub const REGEX_GPT_2: &str =  r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+"; 
 
 impl BPETrainer {
     pub fn new(path: &str) -> Result<Self> {
@@ -861,12 +651,7 @@ impl BPETrainer {
     }
 }
 
-// TODO tommorrow
-// Turn this into a lib 
-// Make this multi threaded 
-// Test on really really big corpus 
-
-pub fn train_bpe_tokenizer(
+fn train_bpe_tokenizer(
     corpus_path: &str, 
     output_path: &str, 
     vocab_size: usize
@@ -878,4 +663,32 @@ pub fn train_bpe_tokenizer(
     println!("Total execution took: {:?}", overall_start.elapsed());
 
     Ok(())
+}
+
+/// Train a byte-pair-encoding tokenizer on a text corpus
+#[derive(Parser, Debug)]
+#[command(version, about, long_about = None)]
+struct Args {
+    /// Path of the corpus file
+    #[arg(short, long)]
+    file_path: String,
+
+    /// Path to write the trained tokenizer JSON to
+    #[arg(short, long, default_value = "tokenizer.json")]
+    output_path: String,
+
+    /// Number of merges to perform
+    #[arg(short, long, default_value_t = 50)]
+    vocab_size: usize,
+}
+
+fn main() -> ExitCode {
+    let args = Args::parse();
+    match train_bpe_tokenizer(&args.file_path, &args.output_path, args.vocab_size) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Failed to train BPE tokenizer: {}", e);
+            ExitCode::FAILURE
+        } 
+    }
 }

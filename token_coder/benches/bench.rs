@@ -3,7 +3,7 @@ use token_coder::encode::TokenEncoder;
 
 fn main() {
     println!("Loading TokenEncoder...");
-    let mut encoder = TokenEncoder::new("../my_tokenizer.json").expect("Failed to load tokenizer");
+    let mut encoder = TokenEncoder::new("test_tokenizer.json").expect("Failed to load tokenizer");
     
     // 1. Benchmark short text (naive merge)
     let short_text = "hello world. this is a short sentence designed to benchmark BPE encoding speed.";
