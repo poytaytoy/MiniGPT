@@ -37,20 +37,3 @@ fn main() {
     println!("Average time per encode: {:?}", avg_duration_long);
     println!("Throughput: {:.2} MB/s", (long_text.len() * iterations_long as usize) as f64 / duration_long.as_secs_f64() / 1_000_000.0);
 }
-
-
-// Running benches/bench.rs (target/release/deps/bench-655b606754b834df)
-// Loading TokenEncoder...
-
-// Benchmarking short text (uses naive_merge):
-// Text length: 79 bytes
-// Total time for 10000 iterations: 724.052186ms
-// Average time per encode: 72.405µs
-// Throughput: 1.09 MB/s
-
-// Benchmarking long repeating text (uses optimized_merge):
-// Text length: 2400 bytes
-// Total time for 1000 iterations: 1.227851265s
-// Average time per encode: 1.227851ms
-// Throughput: 1.95 MB/s
-

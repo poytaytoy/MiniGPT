@@ -674,7 +674,7 @@ struct Args {
     file_path: String,
 
     /// Path to write the trained tokenizer JSON to
-    #[arg(short, long, default_value = "tokenizer.json")]
+    #[arg(short, long)]
     output_path: String,
 
     /// Number of merges to perform
