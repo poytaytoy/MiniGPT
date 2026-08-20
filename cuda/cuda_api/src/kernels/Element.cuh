@@ -1,4 +1,9 @@
-#include "global_def.cuh"
+#pragma once 
+
+#include "Ptr.hpp"
+#include "cuda_fp16.h"
+
+namespace Element{
 
 constexpr int BLOCK_SIZE = 1024;
 constexpr int COARSE_SIZE = 4;
@@ -48,8 +53,6 @@ void apply_row_element_operate(BorrowedDevicePtr<T>& A, BorrowedDevicePtr<T>& B_
     cudaDeviceSynchronize();
 }
 
-namespace ELEMENT_OP {
-
 struct Add_H {
     __device__ __forceinline__ half operator()(half a, half b) const {
         return a + b;
@@ -74,4 +77,4 @@ struct Mult_F {
     }
 };
 
-} // namespace ELEMENT_OP
+} // namespace Element

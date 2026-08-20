@@ -1,15 +1,8 @@
 #pragma once
 
-#include "cuda.h"
-#include "cuda_fp16.h"
-
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
-
-using half = __half;
-using host_ptr = half*;
-using device_ptr = half*;
 
 template<typename T> struct BorrowedHostPtr {
     T* data{nullptr};
@@ -17,8 +10,7 @@ template<typename T> struct BorrowedHostPtr {
     unsigned int width{0};
 
     BorrowedHostPtr() = default;
-    BorrowedHostPtr(T* data, unsigned int length, unsigned int width) : data{data}, length{length}, width{width} {
-    }
+    BorrowedHostPtr(T* data, unsigned int length, unsigned int width) : data{data}, length{length}, width{width} {}
 };
 
 template<typename T> struct BorrowedDevicePtr {
@@ -32,7 +24,6 @@ template<typename T> struct BorrowedDevicePtr {
 };
 
 template<typename T> using ExternalHostPtr = BorrowedHostPtr<T>;
-
 template<typename T> using ExternalDevicePtr = BorrowedDevicePtr<T>;
 
 template<typename T> class LocalHostPtr;
@@ -144,16 +135,3 @@ template<typename T> class LocalHostPtr : public BorrowedHostPtr<T> {
         return static_cast<T*>(std::malloc(byte_size(length, width)));
     }
 };
-
-using Matrix_host_ptr = BorrowedHostPtr<half>;
-using Matrix_device_ptr = BorrowedDevicePtr<half>;
-
-extern "C" {
-inline BorrowedDevicePtr<half> matrix_device_create(half* data, unsigned int length, unsigned int width) {
-    return {data, length, width};
-}
-
-inline BorrowedHostPtr<half> matrix_host_create(half* data, unsigned int length, unsigned int width) {
-    return {data, length, width};
-}
-}

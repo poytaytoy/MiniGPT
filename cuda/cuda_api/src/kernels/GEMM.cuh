@@ -1,35 +1,40 @@
-#include "matrix.cuh"
-#include <__clang_cuda_builtin_vars.h>
+#pragma once 
+
+#include "Ptr.hpp"
+#include "cuda_fp16.h"
 #include <cublas_v2.h>
+#include <type_traits>
 
-bool gemm_kernel_sanity_check (
-    const Matrix_device_ptr& A,
-    bool transpose_A,
-    const Matrix_device_ptr& B,
-    bool transpose_B,
-    const Matrix_device_ptr& C
-) {
+// namespace{
+// bool gemm_kernel_sanity_check (
+//     const BorrowedDevicePtr<half>& A,
+//     bool transpose_A,
+//     const BorrowedDevicePtr<half>& B,
+//     bool transpose_B,
+//     const BorrowedDevicePtr<half>& C
+// ) {
     
-    if (A.data == nullptr || B.data == nullptr || C.data == nullptr) {
-        return false;
-    }
+//     if (A.data == nullptr || B.data == nullptr || C.data == nullptr) {
+//         return false;
+//     }
 
-    unsigned int A_rows = transpose_A ? A.width : A.length;
-    unsigned int A_cols = transpose_A ? A.length : A.width;
+//     unsigned int A_rows = transpose_A ? A.width : A.length;
+//     unsigned int A_cols = transpose_A ? A.length : A.width;
 
-    unsigned int B_rows = transpose_B ? B.width : B.length;
-    unsigned int B_cols = transpose_B ? B.length : B.width;
+//     unsigned int B_rows = transpose_B ? B.width : B.length;
+//     unsigned int B_cols = transpose_B ? B.length : B.width;
 
-    if (A_cols != B_rows) {
-        return false;
-    }
+//     if (A_cols != B_rows) {
+//         return false;
+//     }
 
-    if (C.length != A_rows || C.width != B_cols) {
-        return false;
-    }
+//     if (C.length != A_rows || C.width != B_cols) {
+//         return false;
+//     }
 
-    return true;
-}
+//     return true;
+// }
+// } // namespace
 
 // constexpr int THREAD_TILE_SIZE = 4;
 
@@ -122,57 +127,48 @@ bool gemm_kernel_sanity_check (
 //     }
 // }
 
-void gemm (
-    const BorrowedDevicePtr<half>& A,
+// This is a template to allow variaous differnet input output of different GEMM kernels 
+// and also different accumulations 
+
+namespace GEMM{
+
+template<typename Input_T, typename Output_T>
+void GEMM (
+    const BorrowedDevicePtr<Input_T>& A,
     bool transpose_A,
-    const BorrowedDevicePtr<half>& B,
+    const BorrowedDevicePtr<Input_T>& B,
     bool transpose_B,
     half scalar_AB,
-    BorrowedDevicePtr<half>& C,
+    BorrowedDevicePtr<Output_T>& C,
     half scalar_C
 ) {
-    if (!gemm_kernel_sanity_check(A, transpose_A, B, transpose_B, C)) {
-        throw GemmError(GemmError::InvalidDimensions);
-    }
+
+    static_assert(
+        std::is_same_v<Input_T, float> ||
+        std::is_same_v<Input_T, half>,
+        "Input_T must be float or half"
+    );
+
+    static_assert(
+        std::is_same_v<Output_T, float> ||
+        std::is_same_v<Output_T, half>,
+        "Output_T must be float or half"
+    );
+
+
+    const cudaDataType_t input_datatype = (std::is_same_v<Input_T, half>) ? CUDA_R_16F : CUDA_R_32F;
+    const cudaDataType_t output_datatype = (std::is_same_v<Input_T, half>) ? CUDA_R_16F : CUDA_R_32F;
+    const cublasComputeType_t output_compute_datatype = (std::is_same_v<Input_T, half>) ? CUBLAS_COMPUTE_16F : CUBLAS_COMPUTE_32F; 
 
     const int M = transpose_A ? A.width : A.length;
     const int K = transpose_A ? A.length : A.width;
     const int N = transpose_B ? B.length : B.width;
 
     cublasHandle_t handle;
-
     cublasStatus_t status = cublasCreate(&handle);
 
-    if (status != CUBLAS_STATUS_SUCCESS) {
-        throw GemmError(GemmError::CublasCreateFailed);
-    }
-
-    /*
-        cuBLAS uses column-major matrices.
-
-        Our matrices are row-major, so:
-
-            C = op(A) * op(B)
-
-        is evaluated by cuBLAS as:
-
-            C^T = op(B)^T * op(A)^T
-
-        Therefore A/B are swapped in the cuBLAS call.
-    */
-
-    cublasOperation_t op_A = transpose_A ? CUBLAS_OP_T : CUBLAS_OP_N;
-
-    cublasOperation_t op_B = transpose_B ? CUBLAS_OP_T : CUBLAS_OP_N;
-
-    /*
-        Because of row-major -> column-major reinterpretation,
-        the transpose operations are reversed when the operands
-        are swapped.
-    */
-
+    //Need to flip this because CUBLAS is column-major where as my code is column major
     cublasOperation_t cublas_op_B = transpose_B ? CUBLAS_OP_T : CUBLAS_OP_N;
-
     cublasOperation_t cublas_op_A = transpose_A ? CUBLAS_OP_T : CUBLAS_OP_N;
 
     status = cublasGemmEx(
@@ -188,85 +184,24 @@ void gemm (
         &scalar_AB,
 
         B.data,
-        CUDA_R_16F,
+        input_datatype,
         B.width,
 
         A.data,
-        CUDA_R_16F,
+        input_datatype,
         A.width,
 
         &scalar_C,
 
         C.data,
-        CUDA_R_16F,
+        output_datatype,
         C.width,
 
-        CUBLAS_COMPUTE_16F,
+        output_compute_datatype,
         CUBLAS_GEMM_DEFAULT
     );
 
     cublasDestroy(handle);
-
-    if (status != CUBLAS_STATUS_SUCCESS) {
-        throw GemmError(GemmError::CublasGemmFailed);
-    }
 }
 
-__device__ unsigned int grid_thread_id() {
-    const unsigned int true_x = blockIdx.x * blockDim.x;
-    const unsigned int true_y = blockIdx.y * blockDim.y;
-
-    return true_x + gridDim.x * true_y;
-}
-
-__device__ unsigned int block_thread_id() {
-    return threadIdx.x + blockDim.x * threadIdx.y;
-}
-
-
-constexpr int BLOCK_X = 8;
-constexpr int BLOCK_Y = 32;
-
-#define INDEX(row, col, width) ((row) * (width) + (col))
-
-__global__ void transpose_simt(BorrowedDevicePtr<half> A, BorrowedDevicePtr<half> A_out) {
-    constexpr int COLLECT_AT_ONCE = 4;
-    __shared__ half t_store[BLOCK_X * COLLECT_AT_ONCE]
-                           [BLOCK_Y + 1]; // flipped because it is transposed and +1 is to avoid bank conflicts
-
-    const unsigned int warp_starter_index_x = blockIdx.x * BLOCK_X * COLLECT_AT_ONCE;
-    const unsigned int real_index_y = (threadIdx.y + blockDim.y * blockIdx.y);
-
-    for (int i = 0; i < COLLECT_AT_ONCE; ++i) {
-        const unsigned int x = warp_starter_index_x + threadIdx.x + i * BLOCK_X;
-        const unsigned int y = real_index_y;
-
-        half value = 0;
-
-        if (x < A.width && y < A.length) {
-            value = A.data[INDEX(y, x, A.width)];
-        }
-
-        t_store[threadIdx.x + i * BLOCK_X][threadIdx.y] = value;
-    }
-
-    __syncthreads();
-
-    const unsigned int start = BLOCK_X * COLLECT_AT_ONCE * threadIdx.y;
-    const unsigned int block_real_transposed_y = blockDim.x * COLLECT_AT_ONCE * blockIdx.x;
-    const unsigned int block_real_transposed_x = blockDim.y * blockIdx.y;
-
-    for (int i = 0; i < COLLECT_AT_ONCE; ++i) {
-        const unsigned int index = start + BLOCK_X * i + threadIdx.x;
-
-        const unsigned int x = index % BLOCK_Y;
-        const unsigned int y = index / BLOCK_Y;
-
-        const unsigned int output_y = block_real_transposed_y + y;
-        const unsigned int output_x = block_real_transposed_x + x;
-
-        if (output_x < A.length && output_y < A.width) {
-            A_out.data[INDEX(output_y, output_x, A.length)] = t_store[y][x];
-        }
-    }
-}
+} //namespace GEMM 
