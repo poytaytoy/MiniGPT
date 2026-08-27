@@ -1,146 +1,22 @@
 #pragma once 
 
-#include "Ptr.hpp"
+#include "Tensor.cuh"
 #include "cuda_fp16.h"
+#include <cublasLt.h>
 #include <cublas_v2.h>
 #include <type_traits>
-
-// namespace{
-// bool gemm_kernel_sanity_check (
-//     const BorrowedDevicePtr<half>& A,
-//     bool transpose_A,
-//     const BorrowedDevicePtr<half>& B,
-//     bool transpose_B,
-//     const BorrowedDevicePtr<half>& C
-// ) {
-    
-//     if (A.data == nullptr || B.data == nullptr || C.data == nullptr) {
-//         return false;
-//     }
-
-//     unsigned int A_rows = transpose_A ? A.width : A.length;
-//     unsigned int A_cols = transpose_A ? A.length : A.width;
-
-//     unsigned int B_rows = transpose_B ? B.width : B.length;
-//     unsigned int B_cols = transpose_B ? B.length : B.width;
-
-//     if (A_cols != B_rows) {
-//         return false;
-//     }
-
-//     if (C.length != A_rows || C.width != B_cols) {
-//         return false;
-//     }
-
-//     return true;
-// }
-// } // namespace
-
-// constexpr int THREAD_TILE_SIZE = 4;
-
-/*
-    This is a simple SIMT version of the GEMM kernel. It's pretty bad, but it is a good starting point
-    in getting familiar with CUDA programming!
-
-*/
-
-// C = alpha * op(A) * op(B) + beta * C
-// __global__ void gemm_kernel_simt(BorrowedDevicePtr<half> A,
-//                                  bool transpose_A,
-//                                  BorrowedDevicePtr<half> B,
-//                                  bool transpose_B,
-//                                  half scalar_AB,
-//                                  BorrowedDevicePtr<half> C,
-//                                  half scalar_C) {
-//     constexpr int TILE_M = BLOCK_Y * THREAD_TILE_SIZE; // 32
-//     constexpr int TILE_N = BLOCK_X * THREAD_TILE_SIZE; // 128
-//     constexpr int TILE_K = 32;
-
-//     const int tx = threadIdx.x;
-//     const int ty = threadIdx.y;
-
-//     // Thread's top-left output coordinate
-//     const int row = blockIdx.y * TILE_M + ty * THREAD_TILE_SIZE;
-//     const int col = blockIdx.x * TILE_N + tx * THREAD_TILE_SIZE;
-
-//     // 4x4 register tile
-//     half acc[THREAD_TILE_SIZE][THREAD_TILE_SIZE] = {half{0}};
-
-//     // Shared memory tiles
-//     __shared__ half A_tile[TILE_M][TILE_K];
-//     __shared__ half B_tile[TILE_K][TILE_N];
-
-//     // Loop over K dimension
-//     for (int k_tile = 0; k_tile < A.width; k_tile += TILE_K) {
-//         for (int i = ty; i < TILE_M; i += BLOCK_Y) {
-//             for (int k = tx; k < TILE_K; k += BLOCK_X) {
-//                 int global_row = blockIdx.y * TILE_M + i;
-//                 int global_col = k_tile + k;
-
-//                 if (global_row < A.length && global_col < A.width) {
-//                     A_tile[i][k] = transpose_A ? A.data[global_col * A.length + global_row]
-//                                                : A.data[global_row * A.width + global_col];
-//                 } else {
-//                     A_tile[i][k] = half{0};
-//                 }
-//             }
-//         }
-
-//         for (int k = ty; k < TILE_K; k += BLOCK_Y) {
-//             for (int j = tx; j < TILE_N; j += BLOCK_X) {
-//                 int global_row = k_tile + k;
-//                 int global_col = blockIdx.x * TILE_N + j;
-
-//                 if (global_row < B.length && global_col < B.width) {
-//                     B_tile[k][j] = transpose_B ? B.data[global_col * B.length + global_row]
-//                                                : B.data[global_row * B.width + global_col];
-//                 } else {
-//                     B_tile[k][j] = half{0};
-//                 }
-//             }
-//         }
-
-//         __syncthreads();
-
-//         for (int k = 0; k < TILE_K; k++) {
-//             for (int i = 0; i < THREAD_TILE_SIZE; i++) {
-//                 for (int j = 0; j < THREAD_TILE_SIZE; j++) {
-//                     acc[i][j] += A_tile[ty * THREAD_TILE_SIZE + i][k] * B_tile[k][tx * THREAD_TILE_SIZE + j];
-//                 }
-//             }
-//         }
-
-//         __syncthreads();
-//     }
-
-//     // Write output
-//     for (int i = 0; i < THREAD_TILE_SIZE; i++) {
-//         for (int j = 0; j < THREAD_TILE_SIZE; j++) {
-//             int out_row = row + i;
-//             int out_col = col + j;
-
-//             if (out_row < C.length && out_col < C.width) {
-//                 C.data[out_row * C.width + out_col] =
-//                     scalar_AB * acc[i][j] + scalar_C * C.data[out_row * C.width + out_col];
-//             }
-//         }
-//     }
-// }
-
-// This is a template to allow variaous differnet input output of different GEMM kernels 
-// and also different accumulations 
 
 namespace GEMM{
 
 template<typename Input_T, typename Output_T>
-void GEMM (
-    const BorrowedDevicePtr<Input_T>& A,
+cublasStatus_t GEMM (
+    const Tensor::Tensor<Input_T, T_DEVICE, 2>& A,
     bool transpose_A,
-    const BorrowedDevicePtr<Input_T>& B,
+    const Tensor::Tensor<Input_T, T_DEVICE, 2>& B,
     bool transpose_B,
-    half scalar_AB,
-    BorrowedDevicePtr<Output_T>& C,
-    half scalar_C
+    float scalar_AB,
+    Tensor::Tensor<Output_T, T_DEVICE, 2>& C,
+    float scalar_C
 ) {
 
     static_assert(
@@ -156,18 +32,35 @@ void GEMM (
     );
 
 
-    const cudaDataType_t input_datatype = (std::is_same_v<Input_T, half>) ? CUDA_R_16F : CUDA_R_32F;
-    const cudaDataType_t output_datatype = (std::is_same_v<Input_T, half>) ? CUDA_R_16F : CUDA_R_32F;
-    const cublasComputeType_t output_compute_datatype = (std::is_same_v<Input_T, half>) ? CUBLAS_COMPUTE_16F : CUBLAS_COMPUTE_32F; 
+    const cudaDataType_t input_datatype = std::is_same_v<Input_T, half> ? CUDA_R_16F : CUDA_R_32F;
+    const cudaDataType_t output_datatype = std::is_same_v<Output_T, half> ? CUDA_R_16F : CUDA_R_32F;
 
-    const int M = transpose_A ? A.width : A.length;
-    const int K = transpose_A ? A.length : A.width;
-    const int N = transpose_B ? B.length : B.width;
+    // Tensor dimensions are stored as {rows, columns} for rank-2 tensors.
+    const int A_rows = A.dim[0];
+    const int A_columns = A.dim[1];
+    const int B_rows = B.dim[0];
+    const int B_columns = B.dim[1];
+
+    const int output_rows = transpose_A ? A_columns : A_rows;
+    const int inner_dimension = transpose_A ? A_rows : A_columns;
+    const int B_operation_rows = transpose_B ? B_columns : B_rows;
+    const int output_columns = transpose_B ? B_rows : B_columns;
+
+    if (A.data == nullptr || B.data == nullptr || C.data == nullptr ||
+        inner_dimension != B_operation_rows ||
+        C.dim[0] != output_rows ||
+        C.dim[1] != output_columns) {
+        return CUBLAS_STATUS_INVALID_VALUE;
+    }
 
     cublasHandle_t handle;
     cublasStatus_t status = cublasCreate(&handle);
 
-    //Need to flip this because CUBLAS is column-major where as my code is column major
+    if (status != CUBLAS_STATUS_SUCCESS) {
+        return status;
+    }
+
+    // Reverse A and B because cuBLAS is column-major while Tensor is row-major.
     cublasOperation_t cublas_op_B = transpose_B ? CUBLAS_OP_T : CUBLAS_OP_N;
     cublasOperation_t cublas_op_A = transpose_A ? CUBLAS_OP_T : CUBLAS_OP_N;
 
@@ -177,31 +70,198 @@ void GEMM (
         cublas_op_B,
         cublas_op_A,
 
-        N, // rows of C^T
-        M, // columns of C^T
-        K,
+        output_columns, // rows of C^T
+        output_rows,    // columns of C^T
+        inner_dimension,
 
         &scalar_AB,
 
         B.data,
         input_datatype,
-        B.width,
+        B_columns,
 
         A.data,
         input_datatype,
-        A.width,
+        A_columns,
 
         &scalar_C,
 
         C.data,
         output_datatype,
-        C.width,
+        C.dim[1],
 
-        output_compute_datatype,
+        CUBLAS_COMPUTE_32F,
         CUBLAS_GEMM_DEFAULT
     );
 
-    cublasDestroy(handle);
+    const cublasStatus_t destroy_status = cublasDestroy(handle);
+    return status == CUBLAS_STATUS_SUCCESS ? destroy_status : status;
 }
 
-} //namespace GEMM 
+template<typename Input_T, typename Output_T>
+cublasStatus_t GEMMWithRowwiseEpilogue(
+    const Tensor::Tensor<Input_T, T_DEVICE, 2>& A,
+    bool transpose_A,
+    const Tensor::Tensor<Input_T, T_DEVICE, 2>& B,
+    bool transpose_B,
+    float scalar_AB,
+    Tensor::Tensor<Output_T, T_DEVICE, 2>& C,
+    float scalar_C,
+    const Tensor::Tensor<Output_T, T_DEVICE, 1>& bias,
+    cublasLtEpilogue_t epilogue = CUBLASLT_EPILOGUE_BIAS
+) {
+    static_assert(
+        std::is_same_v<Input_T, float> || std::is_same_v<Input_T, half>,
+        "Input_T must be float or half"
+    );
+    static_assert(
+        std::is_same_v<Output_T, float> || std::is_same_v<Output_T, half>,
+        "Output_T must be float or half"
+    );
+
+    const int A_rows = A.dim[0];
+    const int A_columns = A.dim[1];
+    const int B_rows = B.dim[0];
+    const int B_columns = B.dim[1];
+
+    const int output_rows = transpose_A ? A_columns : A_rows;
+    const int inner_dimension = transpose_A ? A_rows : A_columns;
+    const int B_operation_rows = transpose_B ? B_columns : B_rows;
+    const int output_columns = transpose_B ? B_rows : B_columns;
+
+    if (A.data == nullptr || B.data == nullptr || C.data == nullptr || bias.data == nullptr ||
+        inner_dimension != B_operation_rows ||
+        C.dim[0] != output_rows ||
+        C.dim[1] != output_columns ||
+        bias.dim[0] != output_columns) {
+        return CUBLAS_STATUS_INVALID_VALUE;
+    }
+
+    const cudaDataType_t input_datatype =
+        std::is_same_v<Input_T, half> ? CUDA_R_16F : CUDA_R_32F;
+    const cudaDataType_t output_datatype =
+        std::is_same_v<Output_T, half> ? CUDA_R_16F : CUDA_R_32F;
+
+    cublasLtHandle_t handle = nullptr;
+    cublasLtMatmulDesc_t operation = nullptr;
+    cublasLtMatrixLayout_t B_layout = nullptr;
+    cublasLtMatrixLayout_t A_layout = nullptr;
+    cublasLtMatrixLayout_t C_layout = nullptr;
+
+    cublasStatus_t status = cublasLtCreate(&handle);
+
+    if (status == CUBLAS_STATUS_SUCCESS) {
+        status = cublasLtMatmulDescCreate(&operation, CUBLAS_COMPUTE_32F, CUDA_R_32F);
+    }
+
+    // Row-major C[output_rows, output_columns] is presented as
+    // column-major C^T[output_columns, output_rows].
+    const cublasOperation_t operation_B = transpose_B ? CUBLAS_OP_T : CUBLAS_OP_N;
+    const cublasOperation_t operation_A = transpose_A ? CUBLAS_OP_T : CUBLAS_OP_N;
+
+    if (status == CUBLAS_STATUS_SUCCESS) {
+        status = cublasLtMatmulDescSetAttribute(
+            operation,
+            CUBLASLT_MATMUL_DESC_TRANSA,
+            &operation_B,
+            sizeof(operation_B)
+        );
+    }
+    if (status == CUBLAS_STATUS_SUCCESS) {
+        status = cublasLtMatmulDescSetAttribute(
+            operation,
+            CUBLASLT_MATMUL_DESC_TRANSB,
+            &operation_A,
+            sizeof(operation_A)
+        );
+    }
+    if (status == CUBLAS_STATUS_SUCCESS) {
+        status = cublasLtMatmulDescSetAttribute(
+            operation,
+            CUBLASLT_MATMUL_DESC_EPILOGUE,
+            &epilogue,
+            sizeof(epilogue)
+        );
+    }
+
+    const void* bias_pointer = bias.data;
+    if (status == CUBLAS_STATUS_SUCCESS) {
+        status = cublasLtMatmulDescSetAttribute(
+            operation,
+            CUBLASLT_MATMUL_DESC_BIAS_POINTER,
+            &bias_pointer,
+            sizeof(bias_pointer)
+        );
+    }
+
+    // B and A are reversed because their row-major storage represents B^T and A^T.
+    if (status == CUBLAS_STATUS_SUCCESS) {
+        status = cublasLtMatrixLayoutCreate(
+            &B_layout,
+            input_datatype,
+            B_columns,
+            B_rows,
+            B_columns
+        );
+    }
+    if (status == CUBLAS_STATUS_SUCCESS) {
+        status = cublasLtMatrixLayoutCreate(
+            &A_layout,
+            input_datatype,
+            A_columns,
+            A_rows,
+            A_columns
+        );
+    }
+    if (status == CUBLAS_STATUS_SUCCESS) {
+        status = cublasLtMatrixLayoutCreate(
+            &C_layout,
+            output_datatype,
+            output_columns,
+            output_rows,
+            output_columns
+        );
+    }
+    if (status == CUBLAS_STATUS_SUCCESS) {
+        status = cublasLtMatmul(
+            handle,
+            operation,
+            &scalar_AB,
+            B.data,
+            B_layout,
+            A.data,
+            A_layout,
+            &scalar_C,
+            C.data,
+            C_layout,
+            C.data,
+            C_layout,
+            nullptr,
+            nullptr,
+            0,
+            nullptr
+        );
+    }
+
+    // Cleanup
+
+    if (C_layout != nullptr) {
+        cublasLtMatrixLayoutDestroy(C_layout);
+    }
+    if (A_layout != nullptr) {
+        cublasLtMatrixLayoutDestroy(A_layout);
+    }
+    if (B_layout != nullptr) {
+        cublasLtMatrixLayoutDestroy(B_layout);
+    }
+    if (operation != nullptr) {
+        cublasLtMatmulDescDestroy(operation);
+    }
+    if (handle != nullptr) {
+        cublasLtDestroy(handle);
+    }
+
+    return status;
+}
+
+} //namespace GEMM

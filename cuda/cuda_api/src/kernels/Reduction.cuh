@@ -85,14 +85,20 @@ __global__ void reduction(
 //Do take note that you should only allocate enough blocks to not have a block acessing out of bounds memory 
 template<typename Reduction, typename AtomicReduction, typename Input_T, typename Output_T>
 __global__ void reduction_batched(
-    Input_T* input, unsigned int row_size, Output_T identity, Reduction op, AtomicReduction atomic_op, Output_T* output) {
+    Input_T* input,
+    unsigned int column_count,
+    Output_T identity,
+    Reduction op,
+    AtomicReduction atomic_op,
+    Output_T* output
+) {
     const unsigned int t = threadIdx.x;
     
     constexpr unsigned int processing_per_block = BLOCK_SIZE * COARSE_SIZE; 
-    const unsigned int block_needed_per_row = (row_size + processing_per_block - 1) / processing_per_block; 
+    const unsigned int blocks_per_row = (column_count + processing_per_block - 1) / processing_per_block;
     
-    const unsigned int row = blockIdx.x / block_needed_per_row;
-    const unsigned int block_in_row = blockIdx.x % block_needed_per_row;
+    const unsigned int row = blockIdx.x / blocks_per_row;
+    const unsigned int block_in_row = blockIdx.x % blocks_per_row;
 
     __shared__ Output_T local_store[BLOCK_SIZE];
 
@@ -103,8 +109,8 @@ __global__ void reduction_batched(
          
         const unsigned coarse_row_index = row_index + i * BLOCK_SIZE; 
 
-        if (coarse_row_index < row_size) {
-            store = op(store, input[row * row_size + coarse_row_index]);
+        if (coarse_row_index < column_count) {
+            store = op(store, input[row * column_count + coarse_row_index]);
         }
     }
 
@@ -130,24 +136,31 @@ LocalDevicePtr<Output_T> apply_reduction_impl(const BorrowedDevicePtr<Input_T>& 
                                               Output_T identity,
                                               ReductionGenerator op,
                                               AtomicReductionGenerator atomic_op) {
-    std::vector<cudaStream_t> stream_vec(A.length);
+    std::vector<cudaStream_t> stream_vec(A.rows);
 
     Output_T* outputs = nullptr;
-    cudaMalloc(&outputs, sizeof(Output_T) * A.length);
+    cudaMalloc(&outputs, sizeof(Output_T) * A.rows);
 
     {
-        std::vector<Output_T> initial_values(A.length, identity);
-        cudaMemcpy(outputs, initial_values.data(), sizeof(Output_T) * A.length, cudaMemcpyHostToDevice);
+        std::vector<Output_T> initial_values(A.rows, identity);
+        cudaMemcpy(outputs, initial_values.data(), sizeof(Output_T) * A.rows, cudaMemcpyHostToDevice);
     }
 
-    const unsigned int block_needed = (A.width + BLOCK_SIZE * COARSE_SIZE - 1) / (BLOCK_SIZE * COARSE_SIZE);
+    const unsigned int blocks_per_row =
+        (A.columns + BLOCK_SIZE * COARSE_SIZE - 1) / (BLOCK_SIZE * COARSE_SIZE);
 
     //! This will create a shit ton of CUDA STREAMS that'll likely explode it for batch processing. 
-    for (int i = 0; i < A.length; ++i) {
-        cudaStreamCreate(&stream_vec[i]);
+    for (unsigned int row = 0; row < A.rows; ++row) {
+        cudaStreamCreate(&stream_vec[row]);
 
-        reduction<<<block_needed, BLOCK_SIZE, 0, stream_vec[i]>>>(
-            A.data + i * A.width, A.width, identity, op(i), atomic_op(i), outputs + i);
+        reduction<<<blocks_per_row, BLOCK_SIZE, 0, stream_vec[row]>>>(
+            A.data + row * A.columns,
+            A.columns,
+            identity,
+            op(row),
+            atomic_op(row),
+            outputs + row
+        );
     }
 
     cudaDeviceSynchronize();
@@ -156,7 +169,7 @@ LocalDevicePtr<Output_T> apply_reduction_impl(const BorrowedDevicePtr<Input_T>& 
         cudaStreamDestroy(stream);
     }
 
-    return LocalDevicePtr<Output_T>{outputs, A.length, 1};
+    return LocalDevicePtr<Output_T>{outputs, A.rows, 1};
 }
 
 template<typename Input_T, typename Output_T, typename Reduction, typename AtomicReduction>

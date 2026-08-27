@@ -75,15 +75,19 @@ __global__ void lambda(T* input, unsigned int length, Func func) {
 
 template<typename Input_T, typename Output_T = Input_T, typename FuncGenerator>
 void apply_lambda_with_lambda_generator(BorrowedDevicePtr<Input_T>& A, FuncGenerator func) {
-    std::vector<cudaStream_t> stream_vec(A.length);
+    std::vector<cudaStream_t> stream_vec(A.rows);
 
-    const unsigned int block_needed = (A.width + BLOCK_SIZE * COARSE_SIZE - 1) / (BLOCK_SIZE * COARSE_SIZE);
+    const unsigned int blocks_per_row =
+        (A.columns + BLOCK_SIZE * COARSE_SIZE - 1) / (BLOCK_SIZE * COARSE_SIZE);
 
-    for (int i = 0; i < A.length; i++) {
-        cudaStreamCreate(&stream_vec[i]);
+    for (unsigned int row = 0; row < A.rows; ++row) {
+        cudaStreamCreate(&stream_vec[row]);
 
-        lambda<COARSE_SIZE>
-            <<<block_needed, BLOCK_SIZE, 0, stream_vec[i]>>>(A.data + i * A.width, A.width, func(i));
+        lambda<<<blocks_per_row, BLOCK_SIZE, 0, stream_vec[row]>>>(
+                A.data + row * A.columns,
+                A.columns,
+                func(row)
+            );
     }
 
     cudaDeviceSynchronize();
@@ -95,10 +99,11 @@ void apply_lambda_with_lambda_generator(BorrowedDevicePtr<Input_T>& A, FuncGener
 
 template<typename Input_T, typename Output_T = Input_T, typename Func>
 void apply_lambda(BorrowedDevicePtr<Input_T>& A, Func func) {
-    const unsigned int length = A.length * A.width;
-    const unsigned int block_needed = (length + BLOCK_SIZE * COARSE_SIZE - 1) / (BLOCK_SIZE * COARSE_SIZE);
+    const unsigned int element_count = A.rows * A.columns;
+    const unsigned int block_needed =
+        (element_count + BLOCK_SIZE * COARSE_SIZE - 1) / (BLOCK_SIZE * COARSE_SIZE);
 
-    lambda<COARSE_SIZE><<<block_needed, BLOCK_SIZE, 0>>>(A.data, length, func);
+    lambda<<<block_needed, BLOCK_SIZE, 0>>>(A.data, element_count, func);
 
     cudaDeviceSynchronize();
 }
@@ -107,5 +112,4 @@ template<typename T> void scale(BorrowedDevicePtr<T>& A, T scaler) {
     apply_lambda(A, Scale<T>{scaler});
 }
 
-} // namespace LAMBDA
-
+} // namespace Lambda

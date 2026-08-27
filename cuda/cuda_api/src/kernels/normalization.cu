@@ -1,69 +1,72 @@
-#include "global_def.cuh"
+#include "Lambda.cuh"
+#include "Reduction.cuh"
 #include <limits>
 
 ExternalDevicePtr<half> LayerNorm(BorrowedDevicePtr<half> A) {
-    const float width = A.width;
+    const float column_count = A.columns;
 
-    REDUCTION_OP::Sum sum;
-    REDUCTION_OP::AtomicSum atomic_sum;
+    Reduction::Sum sum;
+    Reduction::AtomicSum atomic_sum;
 
-    LocalHostPtr<float> total{apply_reduction(A, 0.0f, sum, atomic_sum)};
+    LocalHostPtr<float> total{Reduction::apply_reduction(A, 0.0f, sum, atomic_sum)};
 
-    auto variance_generator = [&total, width](int index) {
-        const float row_mean = total.data[index] / width;
-        return LAMBDA_OP::SquareDistance{row_mean};
+    auto variance_generator = [&total, column_count](int row) {
+        const float row_mean = total.data[row] / column_count;
+        return Lambda::SquareDistance{row_mean};
     };
 
     LocalHostPtr<float> variance;
     {
         LocalDevicePtr<half> copy{A};
-        apply_lambda_with_lambda_generator(copy, variance_generator);
+        Lambda::apply_lambda_with_lambda_generator(copy, variance_generator);
 
-        variance = LocalHostPtr<float>{apply_reduction(copy, 0.0f, sum, atomic_sum)};
+        variance = LocalHostPtr<float>{Reduction::apply_reduction(copy, 0.0f, sum, atomic_sum)};
     }
 
-    auto normalization_generator = [&total, &variance, width](int index) {
-        const float local_variance = variance.data[index] / width;
-        const float local_mean = total.data[index] / width;
+    auto normalization_generator = [&total, &variance, column_count](int row) {
+        const float local_variance = variance.data[row] / column_count;
+        const float local_mean = total.data[row] / column_count;
 
-        return LAMBDA_OP::Normalize{local_variance, local_mean};
+        return Lambda::Normalize{local_variance, local_mean};
     };
 
-    apply_lambda_with_lambda_generator(A, normalization_generator);
+    Lambda::apply_lambda_with_lambda_generator(A, normalization_generator);
 
     return A;
 }
 
 ExternalDevicePtr<half> SoftMax(BorrowedDevicePtr<half> A) {
-    REDUCTION_OP::Maximum max;
-    REDUCTION_OP::AtomicMaximum atomic_max;
+    Reduction::Maximum max;
+    Reduction::AtomicMaximum atomic_max;
 
-    LocalHostPtr<float> max_output{apply_reduction(A, -std::numeric_limits<float>::infinity(), max, atomic_max)};
-
-    auto exponentiate = [&max_output](int index) {
-        const float max = max_output.data[index];
-        return LAMBDA_OP::Exponentiate{max};
+    LocalHostPtr<float> max_output{
+        Reduction::apply_reduction(A, -std::numeric_limits<float>::infinity(), max, atomic_max)
     };
 
-    apply_lambda_with_lambda_generator(A, exponentiate);
-
-    REDUCTION_OP::Sum sum;
-    REDUCTION_OP::AtomicSum atomic_sum;
-
-    LocalHostPtr<float> total{apply_reduction(A, 0.0f, sum, atomic_sum)};
-
-    auto average = [&total](int index) {
-        const float local_total = total.data[index];
-        return LAMBDA_OP::Divide{local_total};
+    auto exponentiate = [&max_output](int row) {
+        const float max = max_output.data[row];
+        return Lambda::Exponentiate{max};
     };
 
-    apply_lambda_with_lambda_generator(A, average);
+    Lambda::apply_lambda_with_lambda_generator(A, exponentiate);
+
+    Reduction::Sum sum;
+    Reduction::AtomicSum atomic_sum;
+
+    LocalHostPtr<float> total{Reduction::apply_reduction(A, 0.0f, sum, atomic_sum)};
+
+    auto average = [&total](int row) {
+        const float local_total = total.data[row];
+        return Lambda::Divide{local_total};
+    };
+
+    Lambda::apply_lambda_with_lambda_generator(A, average);
 
     return A;
 }
 
 ExternalDevicePtr<half> GeLU(BorrowedDevicePtr<half> A) {
-    apply_lambda(A, LAMBDA_OP::Gelu{});
+    Lambda::apply_lambda(A, Lambda::Gelu{});
 
     return A;
 }
